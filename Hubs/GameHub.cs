@@ -24,10 +24,10 @@ namespace ChallengeSnoop.Hubs
         // 1. Invocado por el Frontend al presionar "Buscar Partida"
         public async Task BuscarPartida()
         {
-            var userId = Context.UserIdentifier; // Obtenido automáticamente del JWT
-            var connectionId = Context.ConnectionId;
+            var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId)) return; // Corrige la advertencia de referencia nula
 
-            // Intentamos encontrar un rival en la cola de memoria
+            var connectionId = Context.ConnectionId;
             var matchId = _matchmakingService.FindOrCreateMatch(userId, connectionId);
 
             if (matchId != null)
@@ -58,27 +58,25 @@ namespace ChallengeSnoop.Hubs
         public async Task RealizarJugada(string matchId, int row, int col)
         {
             var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId)) return; // Corrige la advertencia de referencia nula
 
-            // Validamos turno y disponibilidad de la celda en memoria
             var playResult = _gameLogicService.ProcessMove(matchId, userId, row, col);
 
             if (playResult.IsValid)
             {
-                // Replicamos el movimiento en las pantallas de ambos
                 await Clients.Group(matchId).SendAsync("MoveMade", new { Row = row, Col = col, PlayerId = userId });
 
                 if (playResult.IsGameOver)
                 {
-                    // Guardamos el resultado definitivo en BD (SQL/Postgres)
-                    await _gameService.SaveMatchResultAsync(matchId, playResult.WinnerId, playResult.IsDraw);
+                    // ¡CORRECCIÓN AQUÍ! Faltaban los parámetros de Player1Id y Player2Id
+                    await _gameService.SaveMatchResultAsync(
+                        matchId,
+                        playResult.Player1Id,
+                        playResult.Player2Id,
+                        playResult.WinnerId,
+                        playResult.IsDraw);
 
-                    await Clients.Group(matchId).SendAsync("GameOver", new
-                    {
-                        WinnerId = playResult.WinnerId,
-                        IsDraw = playResult.IsDraw
-                    });
-
-                    // Limpiamos la partida de la memoria RAM
+                    await Clients.Group(matchId).SendAsync("GameOver", new { WinnerId = playResult.WinnerId, IsDraw = playResult.IsDraw });
                     _gameLogicService.EndGame(matchId);
                 }
             }
@@ -89,10 +87,13 @@ namespace ChallengeSnoop.Hubs
         }
 
         // 3. Limpieza básica por si el usuario cierra la pestaña
-        public override async Task OnDisconnectedAsync(Exception exception)
+        public override async Task OnDisconnectedAsync(Exception? exception)
         {
             var userId = Context.UserIdentifier;
-            _matchmakingService.RemoveFromQueue(userId);
+            if (!string.IsNullOrEmpty(userId))
+            {
+                _matchmakingService.RemoveFromQueue(userId);
+            }
 
             await base.OnDisconnectedAsync(exception);
         }

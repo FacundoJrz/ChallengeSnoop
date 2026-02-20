@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models; // <-- NUEVO USING NECESARIO PARA SWAGGER
 using System.Text;
 using ChallengeSnoop.DataAccess;
 using ChallengeSnoop.DataAccess.Repositories;
@@ -20,23 +21,20 @@ builder.Services.AddScoped<IGameMatchRepository, GameMatchRepository>();
 builder.Services.AddScoped<IGameStatisticRepository, GameStatisticRepository>();
 
 // 3. Inyección de Dependencias (Capa Lógica)
-// Singletons: Viven toda la vida de la app (necesario para mantener el estado en memoria)
 builder.Services.AddSingleton<MatchmakingService>();
 builder.Services.AddSingleton<GameLogicService>();
-
-// Scoped: Se crea uno nuevo por cada petición HTTP (para guardar en BD de forma segura)
 builder.Services.AddScoped<GameService>();
 builder.Services.AddScoped<AuthenticationService>();
 
-// 4. Configuración de CORS (Vital para SignalR y React)
+// 4. Configuración de CORS
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", builder =>
     {
-        builder.WithOrigins("http://localhost:3000") // Tu URL de React
+        builder.WithOrigins("http://localhost:3000")
                .AllowAnyMethod()
                .AllowAnyHeader()
-               .AllowCredentials(); // OBLIGATORIO para SignalR (WebSockets)
+               .AllowCredentials();
     });
 });
 
@@ -53,8 +51,6 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = false,
         };
 
-        // TRAMPA TRAINEE: SignalR en el navegador no puede enviar el token por los Headers
-        // Lo envía por la query string (?access_token=...). Hay que interceptarlo aquí.
         options.Events = new JwtBearerEvents
         {
             OnMessageReceived = context =>
@@ -62,7 +58,6 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var accessToken = context.Request.Query["access_token"];
                 var path = context.HttpContext.Request.Path;
 
-                // Si la petición va dirigida a nuestro Hub, tomamos el token de la URL
                 if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/gamehub"))
                 {
                     context.Token = accessToken;
@@ -76,13 +71,55 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
 
+// --- INICIO CONFIGURACIÓN SWAGGER ---
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(c =>
+{
+    c.SwaggerDoc("v1", new OpenApiInfo { Title = "TaTeTi Arena API", Version = "v1" });
+
+    // Configuración para que Swagger permita probar endpoints con JWT
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Description = "Autenticación JWT. Ingresa 'Bearer' [espacio] y luego tu token. Ejemplo: 'Bearer eyJhb...'",
+        Name = "Authorization",
+        In = ParameterLocation.Header,
+        Type = SecuritySchemeType.ApiKey,
+        Scheme = "Bearer"
+    });
+
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference
+                {
+                    Type = ReferenceType.SecurityScheme,
+                    Id = "Bearer"
+                }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
+// --- FIN CONFIGURACIÓN SWAGGER ---
+
 var app = builder.Build();
+
+// --- INICIO MIDDLEWARE SWAGGER ---
+// Activamos Swagger solo en entorno de desarrollo
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "TaTeTi Arena API v1"));
+}
+// --- FIN MIDDLEWARE SWAGGER ---
 
 // 7. Pipeline de Middlewares (El orden importa)
 app.UseCors("CorsPolicy");
 
-app.UseAuthentication(); // Primero saber quién eres
-app.UseAuthorization();  // Luego saber si tienes permiso
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapControllers();
 

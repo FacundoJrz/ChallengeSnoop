@@ -18,17 +18,28 @@ namespace ChallengeSnoop.DataAccess
         {
             base.OnModelCreating(modelBuilder);
 
-            // Configuraciones básicas para evitar errores con relaciones de claves foráneas múltiples
+            // Obligamos a EF Core a entender que Player1 es un User y usa Player1Id
             modelBuilder.Entity<GameMatch>()
                 .HasOne(m => m.Player1)
-                .WithMany()
+                .WithMany() // Le decimos que User no tiene una lista atada a esto
                 .HasForeignKey(m => m.Player1Id)
-                .OnDelete(DeleteBehavior.Restrict); // Evita borrado en cascada
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
 
+            // Lo mismo para Player2
             modelBuilder.Entity<GameMatch>()
                 .HasOne(m => m.Player2)
                 .WithMany()
                 .HasForeignKey(m => m.Player2Id)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // Lo mismo para Winner, pero aclarando que es opcional (puede haber empate)
+            modelBuilder.Entity<GameMatch>()
+                .HasOne(m => m.Winner)
+                .WithMany()
+                .HasForeignKey(m => m.WinnerId)
+                .IsRequired(false) // <- Clave: Es opcional (nullable)
                 .OnDelete(DeleteBehavior.Restrict);
         }
     }

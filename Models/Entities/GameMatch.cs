@@ -1,18 +1,25 @@
-namespace ChallengeSnoop.Models.Entities;
+using System.ComponentModel.DataAnnotations.Schema; // <-- OBLIGATORIO PARA EL FOREIGN KEY
 
-public class GameMatch
+namespace ChallengeSnoop.Models.Entities
 {
-    public int Id { get; set; }
-    public int Player1Id { get; set; }
-    public int Player2Id { get; set; }
-    public int? WinnerId { get; set; }
-    public bool IsDraw { get; set; }
-    public string? Board { get; set; } // JSON array of 9 positions: ["X", "O", null, ...]
-    public DateTime CreatedAt { get; set; }
-    public DateTime? EndedAt { get; set; }
+    public class GameMatch
+    {
+        public int Id { get; set; }
+        public DateTime MatchDate { get; set; }
+        public bool IsDraw { get; set; }
 
-    // Relationships
-    public User? Player1 { get; set; }
-    public User? Player2 { get; set; }
-    public User? Winner { get; set; }
+        // --- RELACIONES EXPLICITAS ---
+
+        public int Player1Id { get; set; }
+        [ForeignKey("Player1Id")] // Le decimos exactamente qué ID usar
+        public User Player1 { get; set; }
+
+        public int Player2Id { get; set; }
+        [ForeignKey("Player2Id")]
+        public User Player2 { get; set; }
+
+        public int? WinnerId { get; set; }
+        [ForeignKey("WinnerId")]
+        public User? Winner { get; set; }
+    }
 }
