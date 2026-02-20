@@ -1,11 +1,11 @@
+// Interfaz
 using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.DataAccess.Repositories;
-
-public interface IGameMatchRepository
+namespace ChallengeSnoop.DataAccess.Repositories
 {
-    Task<GameMatch?> GetByIdAsync(int id);
-    Task<GameMatch> CreateAsync(GameMatch gameMatch);
-    Task<GameMatch> UpdateAsync(GameMatch gameMatch);
-    Task<List<GameMatch>> GetUserMatchesAsync(int userId, int take = 10);
+    public interface IGameMatchRepository
+    {
+        Task AddAsync(GameMatch gameMatch);
+        Task<List<GameMatch>> GetHistoryByUserIdAsync(int userId);
+    }
 }

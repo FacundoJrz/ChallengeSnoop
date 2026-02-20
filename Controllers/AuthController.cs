@@ -1,45 +1,40 @@
-using ChallengeSnoop.Models.DTOs;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
+using ChallengeSnoop.Models.DTOs;
 using ChallengeSnoop.Logic;
 
-namespace ChallengeSnoop.Controllers;
-
-[ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
+namespace ChallengeSnoop.Controllers
 {
-    private readonly IAuthenticationService _authService;
-    private readonly ILogger<AuthController> _logger;
-
-    public AuthController(IAuthenticationService authService, ILogger<AuthController> logger)
+    [Route("api/[controller]")]
+    [ApiController]
+    public class AuthController : ControllerBase
     {
-        _authService = authService;
-        _logger = logger;
-    }
+        private readonly AuthenticationService _authService;
 
-    [HttpPost("google")]
-    public async Task<IActionResult> AuthenticateWithGoogle([FromBody] GoogleTokenRequest request)
-    {
-        if (string.IsNullOrEmpty(request.Token))
+        // Inyectamos el servicio que contiene la lógica fuerte de validación
+        public AuthController(AuthenticationService authService)
         {
-            return BadRequest(new { message = "Token is required" });
+            _authService = authService;
         }
 
-        try
+        [HttpPost("google")]
+        public async Task<IActionResult> GoogleLogin([FromBody] GoogleTokenRequest request)
         {
-            var jwtToken = await _authService.ValidateGoogleTokenAsync(request.Token);
-            return Ok(new { token = jwtToken });
-        }
-        catch (InvalidOperationException ex)
-        {
-            _logger.LogError($"Google authentication failed: {ex.Message}");
-            return Unauthorized(new { message = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError($"Authentication error: {ex.Message}");
-            return StatusCode(500, new { message = "Authentication failed" });
+            if (string.IsNullOrEmpty(request.Token))
+            {
+                return BadRequest("El token de Google es requerido.");
+            }
+
+            try
+            {
+                // Delegamos la validación en Google y la creación del usuario en BD
+                var authResponse = await _authService.AuthenticateGoogleUserAsync(request.Token);
+                return Ok(authResponse);
+            }
+            catch (Exception ex)
+            {
+                // Manejo de error simple para el Trainee
+                return BadRequest(new { message = "Error al autenticar", details = ex.Message });
+            }
         }
     }
 }

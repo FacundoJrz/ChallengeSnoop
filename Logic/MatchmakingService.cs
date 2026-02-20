@@ -1,52 +1,81 @@
 using System.Collections.Concurrent;
 
-namespace ChallengeSnoop.Logic;
-
-public interface IMatchmakingService
+namespace ChallengeSnoop.Logic
 {
-    void AddPlayerToQueue(string connectionId, int userId);
-    void RemovePlayerFromQueue(string connectionId);
-    (int player1UserId, int player2UserId)? FindMatch();
-}
-
-public class MatchmakingService : IMatchmakingService
-{
-    private readonly ConcurrentQueue<(string connectionId, int userId)> _waitingQueue = new();
-    private readonly ConcurrentDictionary<string, int> _playerConnections = new();
-    private readonly ILogger<MatchmakingService> _logger;
-
-    public MatchmakingService(ILogger<MatchmakingService> logger)
+    public class MatchmakingService
     {
-        _logger = logger;
-    }
+        // Cola segura para hilos. Guarda a los jugadores que están esperando rival.
+        private readonly ConcurrentQueue<WaitingPlayer> _waitingQueue = new();
 
-    public void AddPlayerToQueue(string connectionId, int userId)
-    {
-        _waitingQueue.Enqueue((connectionId, userId));
-        _playerConnections.TryAdd(connectionId, userId);
-        _logger.LogInformation($"Player {userId} added to queue. Queue size: {_waitingQueue.Count}");
-    }
+        // Diccionario para saber quiénes están jugando en cada sala (MatchId).
+        private readonly ConcurrentDictionary<string, MatchInfo> _activeMatches = new();
 
-    public void RemovePlayerFromQueue(string connectionId)
-    {
-        _playerConnections.TryRemove(connectionId, out _);
-        _logger.LogInformation($"Player removed from queue. Queue size: {_waitingQueue.Count}");
-    }
-
-    public (int player1UserId, int player2UserId)? FindMatch()
-    {
-        if (_waitingQueue.Count < 2)
-            return null;
-
-        if (_waitingQueue.TryDequeue(out var player1) && _waitingQueue.TryDequeue(out var player2))
+        public string? FindOrCreateMatch(string userId, string connectionId)
         {
-            _playerConnections.TryRemove(player1.connectionId, out _);
-            _playerConnections.TryRemove(player2.connectionId, out _);
+            // Intentamos sacar a alguien de la cola de espera
+            if (_waitingQueue.TryDequeue(out var opponent))
+            {
+                // Si hay alguien y no soy yo mismo (por si el front mandó doble click)
+                if (opponent.UserId != userId)
+                {
+                    // ¡Hay partida! Generamos un ID único para la sala
+                    var matchId = Guid.NewGuid().ToString();
 
-            _logger.LogInformation($"Match found: {player1.userId} vs {player2.userId}");
-            return (player1.userId, player2.userId);
+                    _activeMatches[matchId] = new MatchInfo
+                    {
+                        Player1Id = opponent.UserId,
+                        Player1Connection = opponent.ConnectionId,
+                        Player2Id = userId,
+                        Player2Connection = connectionId
+                    };
+
+                    return matchId; // Retornamos el ID para que el Hub los agrupe
+                }
+            }
+
+            // Si no había nadie (o era yo mismo), me meto a la cola a esperar
+            _waitingQueue.Enqueue(new WaitingPlayer { UserId = userId, ConnectionId = connectionId });
+            return null;
         }
 
-        return null;
+        public string GetOpponentConnectionId(string matchId, string myUserId)
+        {
+            if (_activeMatches.TryGetValue(matchId, out var match))
+            {
+                return match.Player1Id == myUserId ? match.Player2Connection : match.Player1Connection;
+            }
+            return string.Empty;
+        }
+
+        public string GetOpponentId(string matchId, string myUserId)
+        {
+            if (_activeMatches.TryGetValue(matchId, out var match))
+            {
+                return match.Player1Id == myUserId ? match.Player2Id : match.Player1Id;
+            }
+            return string.Empty;
+        }
+
+        public void RemoveFromQueue(string userId)
+        {
+            // Nota Trainee: Eliminar de una ConcurrentQueue no es directo. 
+            // Para mantenerlo simple, si un usuario se desconecta, la próxima vez 
+            // que hagamos TryDequeue y falle la conexión en el Hub, lo ignoramos.
+        }
+    }
+
+    // Clases auxiliares simples para mantener los datos organizados
+    public class WaitingPlayer
+    {
+        public string UserId { get; set; } = string.Empty;
+        public string ConnectionId { get; set; } = string.Empty;
+    }
+
+    public class MatchInfo
+    {
+        public string Player1Id { get; set; } = string.Empty;
+        public string Player1Connection { get; set; } = string.Empty;
+        public string Player2Id { get; set; } = string.Empty;
+        public string Player2Connection { get; set; } = string.Empty;
     }
 }

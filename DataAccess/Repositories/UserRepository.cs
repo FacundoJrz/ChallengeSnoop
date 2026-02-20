@@ -1,50 +1,31 @@
-using ChallengeSnoop.Models.Entities;
+// Implementación
 using Microsoft.EntityFrameworkCore;
+using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.DataAccess.Repositories;
-
-public class UserRepository : IUserRepository
+namespace ChallengeSnoop.DataAccess.Repositories
 {
-    private readonly AppDbContext _context;
-
-    public UserRepository(AppDbContext context)
+    public class UserRepository : IUserRepository
     {
-        _context = context;
-    }
+        private readonly AppDbContext _context;
 
-    public async Task<User?> GetByIdAsync(int id)
-    {
-        return await _context.Users.FirstOrDefaultAsync(u => u.Id == id);
-    }
-
-    public async Task<User?> GetByEmailAsync(string email)
-    {
-        return await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
-    }
-
-    public async Task<User> CreateAsync(User user)
-    {
-        user.CreatedAt = DateTime.UtcNow;
-        user.UpdatedAt = DateTime.UtcNow;
-        _context.Users.Add(user);
-        await _context.SaveChangesAsync();
-        return user;
-    }
-
-    public async Task<User> UpdateAsync(User user)
-    {
-        user.UpdatedAt = DateTime.UtcNow;
-        _context.Users.Update(user);
-        await _context.SaveChangesAsync();
-        return user;
-    }
-
-    public async Task DeleteAsync(int id)
-    {
-        var user = await GetByIdAsync(id);
-        if (user != null)
+        public UserRepository(AppDbContext context)
         {
-            _context.Users.Remove(user);
+            _context = context;
+        }
+
+        public async Task<User?> GetByIdAsync(int id)
+        {
+            return await _context.Users.FindAsync(id);
+        }
+
+        public async Task<User?> GetByEmailAsync(string email)
+        {
+            return await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+        }
+
+        public async Task AddAsync(User user)
+        {
+            await _context.Users.AddAsync(user);
             await _context.SaveChangesAsync();
         }
     }

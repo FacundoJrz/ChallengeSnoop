@@ -1,50 +1,34 @@
-using ChallengeSnoop.Models.Entities;
+// Implementación
 using Microsoft.EntityFrameworkCore;
+using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.DataAccess.Repositories;
-
-public class GameMatchRepository : IGameMatchRepository
+namespace ChallengeSnoop.DataAccess.Repositories
 {
-    private readonly AppDbContext _context;
-
-    public GameMatchRepository(AppDbContext context)
+    public class GameMatchRepository : IGameMatchRepository
     {
-        _context = context;
-    }
+        private readonly AppDbContext _context;
 
-    public async Task<GameMatch?> GetByIdAsync(int id)
-    {
-        return await _context.GameMatches
-            .Include(g => g.Player1)
-            .Include(g => g.Player2)
-            .Include(g => g.Winner)
-            .FirstOrDefaultAsync(g => g.Id == id);
-    }
+        public GameMatchRepository(AppDbContext context)
+        {
+            _context = context;
+        }
 
-    public async Task<GameMatch> CreateAsync(GameMatch gameMatch)
-    {
-        gameMatch.CreatedAt = DateTime.UtcNow;
-        _context.GameMatches.Add(gameMatch);
-        await _context.SaveChangesAsync();
-        return gameMatch;
-    }
+        public async Task AddAsync(GameMatch gameMatch)
+        {
+            await _context.GameMatches.AddAsync(gameMatch);
+            await _context.SaveChangesAsync();
+        }
 
-    public async Task<GameMatch> UpdateAsync(GameMatch gameMatch)
-    {
-        _context.GameMatches.Update(gameMatch);
-        await _context.SaveChangesAsync();
-        return gameMatch;
-    }
-
-    public async Task<List<GameMatch>> GetUserMatchesAsync(int userId, int take = 10)
-    {
-        return await _context.GameMatches
-            .Where(g => (g.Player1Id == userId || g.Player2Id == userId) && g.EndedAt != null)
-            .Include(g => g.Player1)
-            .Include(g => g.Player2)
-            .Include(g => g.Winner)
-            .OrderByDescending(g => g.CreatedAt)
-            .Take(take)
-            .ToListAsync();
+        public async Task<List<GameMatch>> GetHistoryByUserIdAsync(int userId)
+        {
+            // Traemos las partidas donde el usuario fue el Jugador 1 o el Jugador 2
+            // Usamos Include para traer también los datos de los usuarios involucrados (para sacar el nombre del rival)
+            return await _context.GameMatches
+                .Include(m => m.Player1)
+                .Include(m => m.Player2)
+                .Where(m => m.Player1Id == userId || m.Player2Id == userId)
+                .OrderByDescending(m => m.MatchDate) // Las más recientes primero
+                .ToListAsync();
+        }
     }
 }
