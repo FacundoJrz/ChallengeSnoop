@@ -4,7 +4,7 @@ using ChallengeSnoop.Logic;
 
 namespace ChallengeSnoop.Hubs
 {
-    [Authorize] // Solo conexiones autenticadas con JWT
+    [Authorize] // Only authenticated connections with JWT
     public class GameHub : Hub
     {
         private readonly MatchmakingService _matchmakingService;
@@ -21,11 +21,11 @@ namespace ChallengeSnoop.Hubs
             _gameService = gameService;
         }
 
-        // 1. Invocado por el Frontend al presionar "Buscar Partida"
-        public async Task BuscarPartida()
+        // 1. Invoked by Frontend when clicking "Find Match"
+        public async Task FindMatch()
         {
             var userId = Context.UserIdentifier;
-            if (string.IsNullOrEmpty(userId)) return; // Corrige la advertencia de referencia nula
+            if (string.IsNullOrEmpty(userId)) return;
 
             var connectionId = Context.ConnectionId;
             var matchId = _matchmakingService.FindOrCreateMatch(userId, connectionId);
@@ -34,31 +34,31 @@ namespace ChallengeSnoop.Hubs
             {
                 var opponentConnectionId = _matchmakingService.GetOpponentConnectionId(matchId, userId);
 
-                // Agrupamos a ambos jugadores en una "sala" (Group) con el ID de la partida
+                // Group both players in a "room" (Group) with the match ID
                 await Groups.AddToGroupAsync(connectionId, matchId);
                 await Groups.AddToGroupAsync(opponentConnectionId, matchId);
 
                 _gameLogicService.StartGame(matchId, userId, _matchmakingService.GetOpponentId(matchId, userId));
 
-                // Avisamos a la sala que empezó y enviamos los datos iniciales
+                // Notify the room that the game started and send initial data
                 await Clients.Group(matchId).SendAsync("GameStarted", new
                 {
                     MatchId = matchId,
-                    Message = "¡Partida encontrada!"
+                    Message = "Match found!"
                 });
             }
             else
             {
-                // Si no hay rivales, queda esperando
-                await Clients.Caller.SendAsync("WaitingForOpponent", "Buscando un oponente...");
+                // If no opponents, keep waiting
+                await Clients.Caller.SendAsync("WaitingForOpponent", "Searching for an opponent...");
             }
         }
 
-        // 2. Invocado por el Frontend al clickear una celda
-        public async Task RealizarJugada(string matchId, int row, int col)
+        // 2. Invoked by Frontend when clicking a cell
+        public async Task MakeMove(string matchId, int row, int col)
         {
             var userId = Context.UserIdentifier;
-            if (string.IsNullOrEmpty(userId)) return; // Corrige la advertencia de referencia nula
+            if (string.IsNullOrEmpty(userId)) return;
 
             var playResult = _gameLogicService.ProcessMove(matchId, userId, row, col);
 
@@ -68,7 +68,6 @@ namespace ChallengeSnoop.Hubs
 
                 if (playResult.IsGameOver)
                 {
-                    // ¡CORRECCIÓN AQUÍ! Faltaban los parámetros de Player1Id y Player2Id
                     await _gameService.SaveMatchResultAsync(
                         matchId,
                         playResult.Player1Id,
@@ -82,11 +81,11 @@ namespace ChallengeSnoop.Hubs
             }
             else
             {
-                await Clients.Caller.SendAsync("InvalidMove", "Movimiento no permitido o no es tu turno.");
+                await Clients.Caller.SendAsync("InvalidMove", "Move not allowed or not your turn.");
             }
         }
 
-        // 3. Limpieza básica por si el usuario cierra la pestaña
+        // 3. Basic cleanup in case the user closes the tab
         public override async Task OnDisconnectedAsync(Exception? exception)
         {
             var userId = Context.UserIdentifier;

@@ -31,7 +31,7 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", builder =>
     {
-        builder.WithOrigins("http://localhost:3000")
+        builder.WithOrigins("http://localhost:5173")
                .AllowAnyMethod()
                .AllowAnyHeader()
                .AllowCredentials();
@@ -39,8 +39,9 @@ builder.Services.AddCors(options =>
 });
 
 // 5. Configuración de Autenticación con JWT
-var jwtKey = builder.Configuration["JwtSettings:Secret"] ?? "TuSuperClaveSecretaMuyLarga123456789";
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+var jwtKey = builder.Configuration["JwtSettings:SecretKey"] ?? "TuSuperClaveSecretaMuyLarga123456789";
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
         options.TokenValidationParameters = new TokenValidationParameters
