@@ -1,229 +1,100 @@
-using ChallengeSnoop.Models.DTOs;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using System.IdentityModel.Tokens.Jwt;
-using System.Text.Json;
 using ChallengeSnoop.Logic;
 
-namespace ChallengeSnoop.Hubs;
-
-public class GameHub : Hub
+namespace ChallengeSnoop.Hubs
 {
-    private readonly IGameService _gameService;
-    private readonly IGameLogicService _gameLogicService;
-    private readonly IMatchmakingService _matchmakingService;
-    private readonly IAuthenticationService _authService;
-    private readonly ILogger<GameHub> _logger;
-
-    private static readonly Dictionary<int, GameSession> _activeSessions = new();
-    private static readonly Dictionary<string, int> _connectionToUser = new();
-
-    public GameHub(
-        IGameService gameService,
-        IGameLogicService gameLogicService,
-        IMatchmakingService matchmakingService,
-        IAuthenticationService authService,
-        ILogger<GameHub> logger)
+    [Authorize] // Only authenticated connections with JWT
+    public class GameHub : Hub
     {
-        _gameService = gameService;
-        _gameLogicService = gameLogicService;
-        _matchmakingService = matchmakingService;
-        _authService = authService;
-        _logger = logger;
-    }
+        private readonly MatchmakingService _matchmakingService;
+        private readonly GameLogicService _gameLogicService;
+        private readonly GameService _gameService;
 
-    public override async Task OnConnectedAsync()
-    {
-        await base.OnConnectedAsync();
-        _logger.LogInformation($"Client connected: {Context.ConnectionId}");
-    }
-
-    public override async Task OnDisconnectedAsync(Exception? exception)
-    {
-        if (_connectionToUser.TryGetValue(Context.ConnectionId, out var userId))
+        public GameHub(
+            MatchmakingService matchmakingService,
+            GameLogicService gameLogicService,
+            GameService gameService)
         {
-            _connectionToUser.Remove(Context.ConnectionId);
-            _matchmakingService.RemovePlayerFromQueue(Context.ConnectionId);
+            _matchmakingService = matchmakingService;
+            _gameLogicService = gameLogicService;
+            _gameService = gameService;
         }
 
-        await base.OnDisconnectedAsync(exception);
-        _logger.LogInformation($"Client disconnected: {Context.ConnectionId}");
-    }
-
-    public async Task Authenticate(string token)
-    {
-        if (!_authService.ValidateJwtToken(token, out var principal))
+        // 1. Invoked by Frontend when clicking "Find Match"
+        public async Task FindMatch()
         {
-            await Clients.Caller.SendAsync("AuthenticationFailed", "Invalid token");
-            return;
-        }
+            var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId)) return;
 
-        var userIdClaim = principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (int.TryParse(userIdClaim, out var userId))
-        {
-            _connectionToUser[Context.ConnectionId] = userId;
-            await Clients.Caller.SendAsync("AuthenticationSuccess", userId);
-            _logger.LogInformation($"User {userId} authenticated on connection {Context.ConnectionId}");
-        }
-    }
+            var connectionId = Context.ConnectionId;
+            var matchId = _matchmakingService.FindOrCreateMatch(userId, connectionId);
 
-    public async Task SearchGame()
-    {
-        if (!_connectionToUser.TryGetValue(Context.ConnectionId, out var userId))
-        {
-            await Clients.Caller.SendAsync("Error", "Not authenticated");
-            return;
-        }
-
-        _matchmakingService.AddPlayerToQueue(Context.ConnectionId, userId);
-        await Clients.Caller.SendAsync("SearchingGame", "Waiting for opponent...");
-
-        var match = _matchmakingService.FindMatch();
-        if (match.HasValue)
-        {
-            await StartGame(match.Value.player1UserId, match.Value.player2UserId);
-        }
-    }
-
-    private async Task StartGame(int player1Id, int player2Id)
-    {
-        var gameMatch = await _gameService.CreateMatchAsync(player1Id, player2Id);
-
-        var session = new GameSession
-        {
-            MatchId = gameMatch.Id,
-            Player1Id = player1Id,
-            Player2Id = player2Id,
-            Board = JsonSerializer.Deserialize<List<string?>>(gameMatch.Board!) ?? new List<string?>(),
-            CurrentTurn = "X"
-        };
-
-        _activeSessions[gameMatch.Id] = session;
-
-        var player1Connection = _connectionToUser.FirstOrDefault(x => x.Value == player1Id).Key;
-        var player2Connection = _connectionToUser.FirstOrDefault(x => x.Value == player2Id).Key;
-
-        if (player1Connection != null && player2Connection != null)
-        {
-            await Clients.Client(player1Connection).SendAsync("GameStarted", new
+            if (matchId != null)
             {
-                matchId = gameMatch.Id,
-                player = "X",
-                opponent = player2Id,
-                board = session.Board
-            });
+                var opponentConnectionId = _matchmakingService.GetOpponentConnectionId(matchId, userId);
 
-            await Clients.Client(player2Connection).SendAsync("GameStarted", new
+                // Group both players in a "room" (Group) with the match ID
+                await Groups.AddToGroupAsync(connectionId, matchId);
+                await Groups.AddToGroupAsync(opponentConnectionId, matchId);
+
+                _gameLogicService.StartGame(matchId, userId, _matchmakingService.GetOpponentId(matchId, userId));
+
+                // Notify the room that the game started and send initial data
+                await Clients.Group(matchId).SendAsync("GameStarted", new
+                {
+                    MatchId = matchId,
+                    Message = "Match found!"
+                });
+            }
+            else
             {
-                matchId = gameMatch.Id,
-                player = "O",
-                opponent = player1Id,
-                board = session.Board
-            });
+                // If no opponents, keep waiting
+                await Clients.Caller.SendAsync("WaitingForOpponent", "Searching for an opponent...");
+            }
+        }
 
-            _logger.LogInformation($"Game {gameMatch.Id} started: Player {player1Id} vs Player {player2Id}");
+        // 2. Invoked by Frontend when clicking a cell
+        public async Task MakeMove(string matchId, int row, int col)
+        {
+            var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId)) return;
+
+            var playResult = _gameLogicService.ProcessMove(matchId, userId, row, col);
+
+            if (playResult.IsValid)
+            {
+                await Clients.Group(matchId).SendAsync("MoveMade", new { Row = row, Col = col, PlayerId = userId });
+
+                if (playResult.IsGameOver)
+                {
+                    await _gameService.SaveMatchResultAsync(
+                        matchId,
+                        playResult.Player1Id,
+                        playResult.Player2Id,
+                        playResult.WinnerId,
+                        playResult.IsDraw);
+
+                    await Clients.Group(matchId).SendAsync("GameOver", new { WinnerId = playResult.WinnerId, IsDraw = playResult.IsDraw });
+                    _gameLogicService.EndGame(matchId);
+                }
+            }
+            else
+            {
+                await Clients.Caller.SendAsync("InvalidMove", "Move not allowed or not your turn.");
+            }
+        }
+
+        // 3. Basic cleanup in case the user closes the tab
+        public override async Task OnDisconnectedAsync(Exception? exception)
+        {
+            var userId = Context.UserIdentifier;
+            if (!string.IsNullOrEmpty(userId))
+            {
+                _matchmakingService.RemoveFromQueue(userId);
+            }
+
+            await base.OnDisconnectedAsync(exception);
         }
     }
-
-    public async Task MakeMove(int matchId, int position, string player)
-    {
-        if (!_connectionToUser.TryGetValue(Context.ConnectionId, out var userId))
-        {
-            await Clients.Caller.SendAsync("Error", "Not authenticated");
-            return;
-        }
-
-        if (!_activeSessions.TryGetValue(matchId, out var session))
-        {
-            await Clients.Caller.SendAsync("Error", "Match not found");
-            return;
-        }
-
-        // Validate move
-        if (session.CurrentTurn != player)
-        {
-            await Clients.Caller.SendAsync("Error", "Not your turn");
-            return;
-        }
-
-        if (!_gameLogicService.IsValidMove(session.Board, position))
-        {
-            await Clients.Caller.SendAsync("Error", "Invalid move");
-            return;
-        }
-
-        // Apply move
-        session.Board[position] = player;
-
-        // Check for winner
-        if (_gameLogicService.CheckWinner(session.Board, player))
-        {
-            await EndGame(matchId, userId, isDraw: false);
-            return;
-        }
-
-        // Check for draw
-        if (_gameLogicService.IsBoardFull(session.Board))
-        {
-            await EndGame(matchId, winnerId: null, isDraw: true);
-            return;
-        }
-
-        // Switch turn
-        session.CurrentTurn = player == "X" ? "O" : "X";
-
-        // Notify both players
-        var boardJson = JsonSerializer.Serialize(session.Board);
-        await Clients.Group($"match_{matchId}").SendAsync("MoveMade", new
-        {
-            position,
-            player,
-            board = session.Board,
-            nextTurn = session.CurrentTurn
-        });
-    }
-
-    private async Task EndGame(int matchId, int? winnerId, bool isDraw)
-    {
-        if (!_activeSessions.TryGetValue(matchId, out var session))
-            return;
-
-        await _gameService.EndMatchAsync(matchId, winnerId, isDraw);
-        _activeSessions.Remove(matchId);
-
-        var result = isDraw ? "DRAW" : (winnerId == session.Player1Id ? "PLAYER1_WIN" : "PLAYER2_WIN");
-
-        var player1Connection = _connectionToUser.FirstOrDefault(x => x.Value == session.Player1Id).Key;
-        var player2Connection = _connectionToUser.FirstOrDefault(x => x.Value == session.Player2Id).Key;
-
-        if (player1Connection != null)
-        {
-            await Clients.Client(player1Connection).SendAsync("GameEnded", new
-            {
-                result,
-                winner = winnerId,
-                board = session.Board
-            });
-        }
-
-        if (player2Connection != null)
-        {
-            await Clients.Client(player2Connection).SendAsync("GameEnded", new
-            {
-                result,
-                winner = winnerId,
-                board = session.Board
-            });
-        }
-
-        _logger.LogInformation($"Game {matchId} ended. Result: {result}");
-    }
-}
-
-public class GameSession
-{
-    public int MatchId { get; set; }
-    public int Player1Id { get; set; }
-    public int Player2Id { get; set; }
-    public List<string?> Board { get; set; } = new();
-    public string CurrentTurn { get; set; } = "X";
 }

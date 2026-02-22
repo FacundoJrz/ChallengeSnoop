@@ -1,37 +1,35 @@
-using ChallengeSnoop.Models.Entities;
+// Implementación
 using Microsoft.EntityFrameworkCore;
+using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.DataAccess.Repositories;
-
-public class GameStatisticRepository : IGameStatisticRepository
+namespace ChallengeSnoop.DataAccess.Repositories
 {
-    private readonly AppDbContext _context;
-
-    public GameStatisticRepository(AppDbContext context)
+    public class GameStatisticRepository : IGameStatisticRepository
     {
-        _context = context;
-    }
+        private readonly AppDbContext _context;
 
-    public async Task<GameStatistic?> GetByUserIdAsync(int userId)
-    {
-        return await _context.GameStatistics
-            .Include(s => s.User)
-            .FirstOrDefaultAsync(s => s.UserId == userId);
-    }
+        public GameStatisticRepository(AppDbContext context)
+        {
+            _context = context;
+        }
 
-    public async Task<GameStatistic> CreateAsync(GameStatistic statistic)
-    {
-        statistic.UpdatedAt = DateTime.UtcNow;
-        _context.GameStatistics.Add(statistic);
-        await _context.SaveChangesAsync();
-        return statistic;
-    }
+        public async Task<GameStatistic?> GetByUserIdAsync(int userId)
+        {
+            return await _context.GameStatistics.FirstOrDefaultAsync(s => s.UserId == userId);
+        }
 
-    public async Task<GameStatistic> UpdateAsync(GameStatistic statistic)
-    {
-        statistic.UpdatedAt = DateTime.UtcNow;
-        _context.GameStatistics.Update(statistic);
-        await _context.SaveChangesAsync();
-        return statistic;
+        public async Task AddAsync(GameStatistic statistic)
+        {
+            await _context.GameStatistics.AddAsync(statistic);
+            await _context.SaveChangesAsync();
+        }
+
+        public async Task UpdateAsync(GameStatistic statistic)
+        {
+            // En EF Core, si el objeto fue traído por el DbContext, solo llamar a SaveChanges basta.
+            // Update() se usa explícitamente por si acaso la entidad se desvinculó.
+            _context.GameStatistics.Update(statistic);
+            await _context.SaveChangesAsync();
+        }
     }
 }

@@ -1,144 +1,84 @@
-using ChallengeSnoop.Models.Entities;
-using ChallengeSnoop.DataAccess.Repositories;
-using Google.Apis.Auth;
+using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
-using ChallengeSnoop.Helpers.Configuration;
+using Google.Apis.Auth;
+using ChallengeSnoop.Models.DTOs;
+using ChallengeSnoop.DataAccess.Repositories;
+using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.Logic;
-
-public interface IAuthenticationService
+namespace ChallengeSnoop.Logic
 {
-    Task<string> ValidateGoogleTokenAsync(string googleToken);
-    string GenerateJwtToken(User user);
-    bool ValidateJwtToken(string token, out ClaimsPrincipal? principal);
-}
-
-public class AuthenticationService : IAuthenticationService
-{
-    private readonly IUserRepository _userRepository;
-    private readonly IGameStatisticRepository _statisticRepository;
-    private readonly JwtSettings _jwtSettings;
-    private readonly GoogleOAuthSettings _googleSettings;
-    private readonly ILogger<AuthenticationService> _logger;
-
-    public AuthenticationService(
-        IUserRepository userRepository,
-        IGameStatisticRepository statisticRepository,
-        JwtSettings jwtSettings,
-        GoogleOAuthSettings googleSettings,
-        ILogger<AuthenticationService> logger)
+    public class AuthenticationService
     {
-        _userRepository = userRepository;
-        _statisticRepository = statisticRepository;
-        _jwtSettings = jwtSettings;
-        _googleSettings = googleSettings;
-        _logger = logger;
-    }
+        private readonly IUserRepository _userRepository;
+        private readonly IConfiguration _configuration; // Necesario para leer el appsettings.json
 
-    public async Task<string> ValidateGoogleTokenAsync(string googleToken)
-    {
-        try
+        public AuthenticationService(IUserRepository userRepository, IConfiguration configuration)
         {
-            var settings = new GoogleJsonWebSignature.ValidationSettings()
+            _userRepository = userRepository;
+            _configuration = configuration;
+        }
+
+        public async Task<AuthResponse> AuthenticateGoogleUserAsync(string googleToken)
+        {
+            // 1. Validar el token con Google
+            GoogleJsonWebSignature.Payload payload;
+            try
             {
-                Audience = new[] { _googleSettings.ClientId }
-            };
+                payload = await GoogleJsonWebSignature.ValidateAsync(googleToken);
+            }
+            catch (InvalidJwtException)
+            {
+                throw new Exception("El token de Google es inválido o ha expirado.");
+            }
 
-            var payload = await GoogleJsonWebSignature.ValidateAsync(googleToken, settings);
+            // 2. Buscar si el usuario ya existe en nuestra base de datos
+            var user = await _userRepository.GetByEmailAsync(payload.Email);
 
-            var existingUser = await _userRepository.GetByEmailAsync(payload.Email);
-
-            User user;
-            if (existingUser == null)
+            //[cite_start]// 3. Si no existe, lo creamos y lo guardamos [cite: 14-15]
+            if (user == null)
             {
                 user = new User
                 {
                     Email = payload.Email,
-                    Username = payload.Name ?? payload.Email.Split('@')[0],
-                    AvatarUrl = payload.Picture
+                    Name = payload.Name,
+                    Username = payload.GivenName ?? payload.Name, // Username por defecto basado en su nombre
+                    AvatarUrl = payload.Picture,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
                 };
 
-                user = await _userRepository.CreateAsync(user);
-
-                var statistic = new GameStatistic
-                {
-                    UserId = user.Id,
-                    Wins = 0,
-                    Losses = 0,
-                    Draws = 0
-                };
-
-                await _statisticRepository.CreateAsync(statistic);
-
-                _logger.LogInformation($"New user created: {user.Email}");
-            }
-            else
-            {
-                user = existingUser;
+                await _userRepository.AddAsync(user);
             }
 
-            return GenerateJwtToken(user);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError($"Google token validation failed: {ex.Message}");
-            throw new InvalidOperationException("Invalid Google token");
-        }
-    }
-
-    public string GenerateJwtToken(User user)
-    {
-        var tokenHandler = new JwtSecurityTokenHandler();
-        var key = Encoding.ASCII.GetBytes(_jwtSettings.SecretKey);
-
-        var claims = new List<Claim>
-        {
-            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new Claim(ClaimTypes.Email, user.Email),
-            new Claim(ClaimTypes.Name, user.Username)
-        };
-
-        var tokenDescriptor = new SecurityTokenDescriptor
-        {
-            Subject = new ClaimsIdentity(claims),
-            Expires = DateTime.UtcNow.AddMinutes(_jwtSettings.ExpirationMinutes),
-            Issuer = _jwtSettings.Issuer,
-            Audience = _jwtSettings.Audience,
-            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
-        };
-
-        var token = tokenHandler.CreateToken(tokenDescriptor);
-        return tokenHandler.WriteToken(token);
-    }
-
-    public bool ValidateJwtToken(string token, out ClaimsPrincipal? principal)
-    {
-        principal = null;
-        try
-        {
+            // 4. Generar nuestro propio JWT para la sesión
             var tokenHandler = new JwtSecurityTokenHandler();
-            var key = Encoding.ASCII.GetBytes(_jwtSettings.SecretKey);
+            var key = Encoding.UTF8.GetBytes(_configuration["JwtSettings:SecretKey"]!);
 
-            principal = tokenHandler.ValidateToken(token, new TokenValidationParameters
+            var tokenDescriptor = new SecurityTokenDescriptor
             {
-                ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(key),
-                ValidateIssuer = true,
-                ValidIssuer = _jwtSettings.Issuer,
-                ValidateAudience = true,
-                ValidAudience = _jwtSettings.Audience,
-                ValidateLifetime = true,
-                ClockSkew = TimeSpan.Zero
-            }, out SecurityToken validatedToken);
+                Subject = new ClaimsIdentity(new[]
+                {
+                    new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                    new Claim(ClaimTypes.Email, user.Email),
+                    new Claim(ClaimTypes.Name, user.Name)
+                }),
+                Expires = DateTime.UtcNow.AddHours(24), // El token dura 24 horas
+                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
+            };
 
-            return true;
-        }
-        catch
-        {
-            return false;
+            var token = tokenHandler.CreateToken(tokenDescriptor);
+            var jwtString = tokenHandler.WriteToken(token);
+
+            // 5. Retornar la respuesta esperada por el frontend
+            return new AuthResponse
+            {
+                Email = user.Email,
+                Token = jwtString,
+                Username = user.Username
+            };
         }
     }
 }

@@ -7,6 +7,7 @@ public class GameStatistic
     public int Wins { get; set; }
     public int Losses { get; set; }
     public int Draws { get; set; }
+    public int GamesPlayed { get; set; } // Total de partidas jugadas
     public DateTime UpdatedAt { get; set; }
 
     // Relationships

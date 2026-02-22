@@ -1,166 +1,130 @@
-using ChallengeSnoop.DataAccess;
-using ChallengeSnoop.Hubs;
-using ChallengeSnoop.DataAccess.Repositories;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models; // <-- NUEVO USING NECESARIO PARA SWAGGER
 using System.Text;
-using Swashbuckle.AspNetCore.SwaggerGen;
-using ChallengeSnoop.Helpers.Configuration;
+using ChallengeSnoop.DataAccess;
+using ChallengeSnoop.DataAccess.Repositories;
 using ChallengeSnoop.Logic;
-
+using ChallengeSnoop.Hubs;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Load configuration
-var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>()
-    ?? throw new InvalidOperationException("JwtSettings not found in configuration");
-var googleSettings = builder.Configuration.GetSection("GoogleOAuth").Get<GoogleOAuthSettings>()
-    ?? throw new InvalidOperationException("GoogleOAuth settings not found in configuration");
-
-// Register configuration as singleton
-builder.Services.AddSingleton(jwtSettings);
-builder.Services.AddSingleton(googleSettings);
-
-// Add database
+// 1. Configuración de Base de Datos (MySQL)
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseMySql(
-        connectionString,
-        new MySqlServerVersion(new Version(8, 0, 0))
-    ));
+    options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString)));
 
-// Add authentication
-var key = Encoding.ASCII.GetBytes(jwtSettings.SecretKey);
-builder.Services.AddAuthentication(x =>
-{
-    x.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    x.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(x =>
-{
-    x.RequireHttpsMetadata = false;
-    x.SaveToken = true;
-    x.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(key),
-        ValidateIssuer = true,
-        ValidIssuer = jwtSettings.Issuer,
-        ValidateAudience = true,
-        ValidAudience = jwtSettings.Audience,
-        ValidateLifetime = true,
-        ClockSkew = TimeSpan.Zero
-    };
-
-    // JWT validation for SignalR
-    x.Events = new JwtBearerEvents
-    {
-        OnMessageReceived = context =>
-        {
-            var accessToken = context.Request.Query["access_token"];
-            var path = context.HttpContext.Request.Path;
-
-            if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs"))
-            {
-                context.Token = accessToken;
-            }
-
-            return Task.CompletedTask;
-        }
-    };
-});
-
-// Add services
+// 2. Inyección de Dependencias (Capa DataAccess)
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IGameMatchRepository, GameMatchRepository>();
 builder.Services.AddScoped<IGameStatisticRepository, GameStatisticRepository>();
-builder.Services.AddScoped<IAuthenticationService, AuthenticationService>();
-builder.Services.AddScoped<IGameService, GameService>();
-builder.Services.AddScoped<IGameLogicService, GameLogicService>();
-builder.Services.AddSingleton<IMatchmakingService, MatchmakingService>();
 
-// Add controllers
+// 3. Inyección de Dependencias (Capa Lógica)
+builder.Services.AddSingleton<MatchmakingService>();
+builder.Services.AddSingleton<GameLogicService>();
+builder.Services.AddScoped<GameService>();
+builder.Services.AddScoped<AuthenticationService>();
+
+// 4. Configuración de CORS
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("CorsPolicy", builder =>
+    {
+        builder.WithOrigins("http://localhost:5173")
+               .AllowAnyMethod()
+               .AllowAnyHeader()
+               .AllowCredentials();
+    });
+});
+
+// 5. Configuración de Autenticación con JWT
+var jwtKey = builder.Configuration["JwtSettings:SecretKey"] ?? "TuSuperClaveSecretaMuyLarga123456789";
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+            ValidateIssuer = false,
+            ValidateAudience = false,
+        };
+
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                var path = context.HttpContext.Request.Path;
+
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/gamehub"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+// 6. Agregar Controladores y SignalR
 builder.Services.AddControllers();
+builder.Services.AddSignalR();
 
- //Add Swagger Services
+// --- INICIO CONFIGURACIÓN SWAGGER ---
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
-    var info = new Microsoft.OpenApi.Models.OpenApiInfo
-    { 
-        Title = "ChallengeSnoop API", 
-        Version = "v1" 
-    };
-    c.SwaggerDoc("v1", info);
+    c.SwaggerDoc("v1", new OpenApiInfo { Title = "TaTeTi Arena API", Version = "v1" });
 
-    var securityScheme = new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    // Configuración para que Swagger permita probar endpoints con JWT
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
-        Description = "JWT Authorization header using the Bearer scheme. \r\n\r\n Enter 'Bearer' [space] and then your token.\r\n\r\nExample: \"Bearer 12345abcdef\"",
+        Description = "Autenticación JWT. Ingresa 'Bearer' [espacio] y luego tu token. Ejemplo: 'Bearer eyJhb...'",
         Name = "Authorization",
-        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
-        Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
+        In = ParameterLocation.Header,
+        Type = SecuritySchemeType.ApiKey,
         Scheme = "Bearer"
-    };
-    c.AddSecurityDefinition("Bearer", securityScheme);
+    });
 
-    var securityRequirement = new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
         {
-            new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+            new OpenApiSecurityScheme
             {
-                Reference = new Microsoft.OpenApi.Models.OpenApiReference
+                Reference = new OpenApiReference
                 {
-                    Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                    Type = ReferenceType.SecurityScheme,
                     Id = "Bearer"
                 }
             },
             Array.Empty<string>()
         }
-    };
-    c.AddSecurityRequirement(securityRequirement);
-});
-
-// Add SignalR
-builder.Services.AddSignalR();
-
-// Add CORS
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("AllowAll", builder =>
-    {
-        builder
-            .AllowAnyOrigin()
-            .AllowAnyMethod()
-            .AllowAnyHeader();
     });
 });
-
-// Add logging
-builder.Services.AddLogging(config =>
-{
-    config.ClearProviders();
-    config.AddConsole();
-    config.AddDebug();
-});
+// --- FIN CONFIGURACIÓN SWAGGER ---
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline
+// --- INICIO MIDDLEWARE SWAGGER ---
+// Activamos Swagger solo en entorno de desarrollo
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
-    app.UseSwaggerUI();
+    app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "TaTeTi Arena API v1"));
 }
+// --- FIN MIDDLEWARE SWAGGER ---
 
-app.UseRouting();
-
-app.UseCors("AllowAll");
+// 7. Pipeline de Middlewares (El orden importa)
+app.UseCors("CorsPolicy");
 
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
-app.MapHub<GameHub>("/hubs/game");
+
+// 8. Mapear el Hub de SignalR
+app.MapHub<GameHub>("/gamehub");
 
 app.Run();

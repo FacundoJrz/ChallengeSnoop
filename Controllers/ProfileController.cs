@@ -1,48 +1,45 @@
-using ChallengeSnoop.Models.DTOs;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using ChallengeSnoop.Logic;
+using ChallengeSnoop.Models.DTOs;
 
-namespace ChallengeSnoop.Controllers;
-
-[ApiController]
-[Route("api/[controller]")]
-[Authorize]
-public class ProfileController : ControllerBase
+namespace ChallengeSnoop.Controllers
 {
-    private readonly IGameService _gameService;
-    private readonly ILogger<ProfileController> _logger;
-
-    public ProfileController(IGameService gameService, ILogger<ProfileController> logger)
+    [Route("api/[controller]")]
+    [ApiController]
+    [Authorize] // Impide el paso a quien no tenga un JWT válido
+    public class ProfileController : ControllerBase
     {
-        _gameService = gameService;
-        _logger = logger;
-    }
+        private readonly GameService _gameService;
 
-    [HttpGet("stats")]
-    public async Task<IActionResult> GetStats()
-    {
-        try
+        // Inyectamos el servicio que consulta los repositorios de BD
+        public ProfileController(GameService gameService)
         {
-            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!int.TryParse(userIdClaim, out var userId))
+            _gameService = gameService;
+        }
+
+        [HttpGet("stats")]
+        public async Task<ActionResult<UserStatsResponse>> GetStats()
+        {
+            // Extraemos el ID del usuario directamente de los claims del token
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+            if (userIdClaim == null)
             {
-                return Unauthorized(new { message = "Invalid token" });
+                return Unauthorized();
             }
 
-            var stats = await _gameService.GetUserStatsAsync(userId);
-            return Ok(stats);
-        }
-        catch (InvalidOperationException ex)
-        {
-            _logger.LogError($"Error getting stats: {ex.Message}");
-            return NotFound(new { message = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError($"Unexpected error: {ex.Message}");
-            return StatusCode(500, new { message = "An error occurred" });
+            int userId = int.Parse(userIdClaim.Value);
+
+            try
+            {
+                var stats = await _gameService.GetUserStatsAsync(userId);
+                return Ok(stats);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = "Error al obtener estadísticas", details = ex.Message });
+            }
         }
     }
 }

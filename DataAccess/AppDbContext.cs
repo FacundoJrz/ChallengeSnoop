@@ -1,66 +1,46 @@
-using ChallengeSnoop.Models.Entities;
 using Microsoft.EntityFrameworkCore;
+using ChallengeSnoop.Models.Entities;
 
-namespace ChallengeSnoop.DataAccess;
-
-public class AppDbContext : DbContext
+namespace ChallengeSnoop.DataAccess
 {
-    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    public class AppDbContext : DbContext
     {
-    }
-
-    public DbSet<User> Users { get; set; } = null!;
-    public DbSet<GameMatch> GameMatches { get; set; } = null!;
-    public DbSet<GameStatistic> GameStatistics { get; set; } = null!;
-
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating(modelBuilder);
-
-        // User configuration
-        modelBuilder.Entity<User>(entity =>
+        public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
         {
-            entity.HasKey(e => e.Id);
-            entity.HasIndex(e => e.Email).IsUnique();
-            entity.Property(e => e.Email).IsRequired();
-            entity.Property(e => e.Username).IsRequired();
-            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        });
+        }
 
-        // GameMatch configuration
-        modelBuilder.Entity<GameMatch>(entity =>
+        // Estas propiedades representan tus tablas en la base de datos
+        public DbSet<User> Users { get; set; }
+        public DbSet<GameMatch> GameMatches { get; set; }
+        public DbSet<GameStatistic> GameStatistics { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            entity.HasKey(e => e.Id);
-            entity.HasOne(e => e.Player1)
-                .WithMany(u => u.MatchesAsPlayer1)
-                .HasForeignKey(e => e.Player1Id)
+            base.OnModelCreating(modelBuilder);
+
+            // Obligamos a EF Core a entender que Player1 es un User y usa Player1Id
+            modelBuilder.Entity<GameMatch>()
+                .HasOne(m => m.Player1)
+                .WithMany() // Le decimos que User no tiene una lista atada a esto
+                .HasForeignKey(m => m.Player1Id)
+                .IsRequired()
                 .OnDelete(DeleteBehavior.Restrict);
 
-            entity.HasOne(e => e.Player2)
-                .WithMany(u => u.MatchesAsPlayer2)
-                .HasForeignKey(e => e.Player2Id)
-                .OnDelete(DeleteBehavior.Restrict);
-
-            entity.HasOne(e => e.Winner)
+            // Lo mismo para Player2
+            modelBuilder.Entity<GameMatch>()
+                .HasOne(m => m.Player2)
                 .WithMany()
-                .HasForeignKey(e => e.WinnerId)
-                .OnDelete(DeleteBehavior.SetNull);
+                .HasForeignKey(m => m.Player2Id)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
 
-            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        });
-
-        // GameStatistic configuration
-        modelBuilder.Entity<GameStatistic>(entity =>
-        {
-            entity.HasKey(e => e.Id);
-            entity.HasOne(e => e.User)
-                .WithMany(u => u.Statistics)
-                .HasForeignKey(e => e.UserId)
-                .OnDelete(DeleteBehavior.Cascade);
-
-            entity.HasIndex(e => e.UserId).IsUnique();
-            entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        });
+            // Lo mismo para Winner, pero aclarando que es opcional (puede haber empate)
+            modelBuilder.Entity<GameMatch>()
+                .HasOne(m => m.Winner)
+                .WithMany()
+                .HasForeignKey(m => m.WinnerId)
+                .IsRequired(false) // <- Clave: Es opcional (nullable)
+                .OnDelete(DeleteBehavior.Restrict);
+        }
     }
 }
